@@ -418,7 +418,10 @@ class TestArgumentsAndSources(unittest.TestCase):
             originals = (expressions.art.find_server,
                          expressions.upload_image,
                          expressions.render_sprite)
-            expressions.art.find_server = lambda _server: object()
+            # main() asks the client to check the template's model names before
+            # it renders anything; nothing else here touches the client.
+            expressions.art.find_server = lambda _server: SimpleNamespace(
+                resolve_model_names=lambda graph: graph)
             expressions.upload_image = lambda _comfy, _path: "uploaded"
             expressions.render_sprite = (
                 lambda _comfy, _ref, _args, _plan, _slug: b"webp")

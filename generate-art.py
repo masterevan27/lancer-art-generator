@@ -474,11 +474,42 @@ def build_job(template, slots, entry, seed, args):
 # --------------------------------------------------------------------------
 
 
+# Extensions that mark an input value as naming a model file, so separator and
+# folder differences are only ever repaired for those. Sampler names, RMBG
+# model ids and LoadImage's '<name> [input]' references are left exactly as the
+# caller set them.
+MODEL_SUFFIXES = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf",
+                  ".sft", ".onnx")
+
+
+class ModelCatalogError(RuntimeError):
+    """A workflow names a model this ComfyUI server does not have.
+
+    Separate from WorkflowError because every job built from the same template
+    will fail the same way: a caller rendering a batch should stop rather than
+    repeat the rejection once per item.
+    """
+
+
+def _is_model_name(value):
+    return isinstance(value, str) and value.lower().endswith(MODEL_SUFFIXES)
+
+
+def _forward(name):
+    return name.replace("\\", "/")
+
+
+def _model_basename(name):
+    return _forward(name).rsplit("/", 1)[-1]
+
+
 class Comfy:
     def __init__(self, base, timeout=10.0):
         self.base = base.rstrip("/")
         self.timeout = timeout
         self.client_id = str(uuid.uuid4())
+        self._schemas = {}
+        self._announced = set()
 
     def _get(self, path, timeout=None):
         with urllib.request.urlopen(self.base + path, timeout=timeout or self.timeout) as resp:
@@ -504,7 +535,109 @@ class Comfy:
             body = resp.read().decode("utf-8")
             return json.loads(body) if body else {}
 
+    def node_info(self, class_type):
+        """One node's /object_info schema, {} when the server will not say.
+
+        Per node rather than the whole document: /object_info is several
+        megabytes and reading it has been seen to reset the connection. An
+        empty answer is cached too, so a server without the endpoint costs one
+        failed request per node type and changes nothing about the job.
+        """
+        if class_type not in self._schemas:
+            schema = {}
+            if isinstance(class_type, str) and class_type:
+                try:
+                    reply = self._get(
+                        "/object_info/" + urllib.parse.quote(class_type), timeout=15)
+                    schema = (reply or {}).get(class_type) or {}
+                except Exception:
+                    schema = {}
+            self._schemas[class_type] = schema
+        return self._schemas[class_type]
+
+    def _combo_options(self, class_type, input_name):
+        """The legal values of a plain-COMBO input, or None if it is not one."""
+        spec = {}
+        for section in ("required", "optional"):
+            spec.update(self.node_info(class_type).get("input", {}).get(section) or {})
+        definition = spec.get(input_name)
+        if not isinstance(definition, (list, tuple)) or not definition:
+            return None
+        options = definition[0]
+        # A COMFY_DYNAMICCOMBO_V3 names its kind as a string here and keeps its
+        # options in the metadata; those inputs never hold a model filename.
+        if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+            return None
+        return options
+
+    def resolve_model_names(self, graph):
+        """Rewrite the graph's model names to this server's own spelling.
+
+        These workflows are authored against the Windows ComfyUI, which lists a
+        model held in a subfolder as 'Qwen\\Utility\\x.safetensors'. The same
+        file on a Linux server is 'Qwen/Utility/x.safetensors', and a
+        reorganised library may keep it in a different folder altogether, so a
+        name that differs only in separators or folders is matched against the
+        catalogue instead of being rejected with 'value_not_in_list'. A name
+        with no counterpart, or more than one, is reported: renaming cannot
+        supply a model the server does not have, and guessing between two
+        files would silently render with the wrong one.
+        """
+        problems = []
+        for node_id in sorted(graph, key=str):
+            node = graph[node_id]
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            class_type = node.get("class_type")
+            for input_name in sorted(inputs):
+                value = inputs[input_name]
+                if not _is_model_name(value):
+                    continue
+                options = self._combo_options(class_type, input_name)
+                if options is None or value in options:
+                    continue
+                matches = [o for o in options if _forward(o) == _forward(value)]
+                if not matches:
+                    matches = [o for o in options
+                               if _model_basename(o) == _model_basename(value)]
+                if len(matches) == 1:
+                    inputs[input_name] = matches[0]
+                    self._announce_resolution(value, matches[0])
+                else:
+                    problems.append((node_id, class_type, input_name, value, matches))
+        if problems:
+            raise ModelCatalogError(self._catalog_message(problems))
+        return graph
+
+    def _announce_resolution(self, wanted, used):
+        """Say once per name that this server spells it differently."""
+        if (wanted, used) in self._announced:
+            return
+        self._announced.add((wanted, used))
+        print("    model name resolved for this server: %s -> %s" % (wanted, used),
+              file=sys.stderr, flush=True)
+
+    def _catalog_message(self, problems):
+        lines = ["ComfyUI at %s cannot supply every model this workflow names:"
+                 % self.base]
+        for node_id, class_type, input_name, value, matches in problems:
+            where = "  node %s %s.%s wants %s" % (node_id, class_type, input_name, value)
+            if matches:
+                lines.append("%s - the server has %s; name one of them in the "
+                             "workflow" % (where, " and ".join(matches)))
+            else:
+                lines.append("%s - no model with that filename is installed, "
+                             "under any folder name" % where)
+        lines.append("Install the missing file on that server, or point the "
+                     "workflow at a model it already lists. Separators alone "
+                     "are not the problem here.")
+        return "\n".join(lines)
+
     def queue(self, graph):
+        self.resolve_model_names(graph)
         try:
             reply = self._post("/prompt", {"prompt": graph, "client_id": self.client_id}, timeout=60)
         except urllib.error.HTTPError as exc:

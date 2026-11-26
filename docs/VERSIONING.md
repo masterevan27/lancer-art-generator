@@ -20,6 +20,11 @@ stale_after: 2027-01-18T00:00:00Z
 ---
 # Versioning
 
+Version `0.1.6` (2026-11-26): Match workflow model names against the rendering
+server's own `/object_info` catalogue before a job is sent, so Windows-authored
+names reach a Linux ComfyUI, and report a genuinely absent model once per run
+instead of once per queued job.
+
 Version `0.1.5` (2026-10-24): Add a dated historical spaceship output preview with retained asset provenance; no new render or current-quality claim.
 
 Version `0.1.4` records OKF lifecycle, tags, provenance, code sources and review

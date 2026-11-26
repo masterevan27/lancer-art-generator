@@ -881,6 +881,15 @@ def main(argv=None):
         print(str(exc), file=sys.stderr)
         return 1
 
+    # One run is one job per expression, all from this one template, so a model
+    # the server does not have would be rejected identically dozens of times.
+    # Check the template once, before anything is uploaded or rendered.
+    try:
+        comfy.resolve_model_names(art.load_api_workflow(WORKFLOW))
+    except art.ModelCatalogError as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return 1
+
     total_written = total_failed = total_skipped = 0
     for source, sidecar_path, plans, skipped in prepared:
         print("source: %s (%s %s)" %

@@ -8,7 +8,7 @@ tags:
   - comfyui
 sources:
   - id: generate-expressions
-    resource: https://github.com/masterevan27/lancer-art-generator/blob/e3ae5cafdb6ba4b0c60f5f5b36cac36d36c72874/generate-expressions.py
+    resource: ../generate-expressions.py
     title: Expression sprite entry point
   - id: expression-tables
     resource: https://github.com/masterevan27/lancer-art-generator/blob/e3ae5cafdb6ba4b0c60f5f5b36cac36d36c72874/prompts/expression-tables.md
@@ -17,8 +17,8 @@ sources:
     resource: https://github.com/masterevan27/lancer-art-generator/blob/e3ae5cafdb6ba4b0c60f5f5b36cac36d36c72874/workflows/api/Util_Expression_QwenEdit_RMBG_v1.json
     title: Expression edit workflow
 generated:
-  by: codex/unrecorded
-  at: 2026-09-13T00:29:16-04:00
+  by: claude-code/claude-opus-5
+  at: 2026-11-26T06:45:00-05:00
 stale_after: 2026-12-12T00:00:00Z
 ---
 # Expression sprites
@@ -37,9 +37,21 @@ poor result from changing the identity of every later sprite.
 - A running ComfyUI, discovered on `127.0.0.1:8000-8015` unless `--server` is
   supplied.
 - The Qwen Image Edit model, Lightning LoRA, CLIP and VAE named in
-  `workflows/api/Util_Expression_QwenEdit_RMBG_v1.json`.
+  `workflows/api/Util_Expression_QwenEdit_RMBG_v1.json`. Those files must be
+  installed on whichever server renders the job; the names themselves may be
+  spelled differently there, which the client handles (see below).
 - The `RMBG` custom node and its `RMBG-2.0` model for the default transparent
   output.
+
+Because one run is one job per expression — 28 for the full default set — the
+template's model names are checked against the server's `/object_info`
+catalogue once, before anything is uploaded or rendered. A model the server does
+not have is reported once and the run stops, rather than every expression
+failing with the same `value_not_in_list` rejection. Names that differ only in
+path separators or in which folder holds the file are matched to the server's
+own spelling and the run proceeds. See
+[Model names across servers](generate-art.md#model-names-across-servers) for
+the matching rules, which the shared ComfyUI client applies to every script.
 
 The script uses only Python's standard library. Pillow is not required. A live
 probe on ComfyUI 0.35.1 confirmed that `RMBG` output 0 is RGBA and that a

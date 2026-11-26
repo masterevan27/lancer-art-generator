@@ -8,8 +8,11 @@ tags:
   - prompts
 sources:
   - id: generate-art
-    resource: https://github.com/masterevan27/lancer-art-generator/blob/cb96b225ba57a785e9d75e2a16ad8faf4fbd1463/generate-art.py
-    title: Batch art entry point
+    resource: ../generate-art.py
+    title: Batch art entry point and shared ComfyUI client
+  - id: model-name-tests
+    resource: ../test/test_comfy_model_names.py
+    title: Model name resolution checks
   - id: scene-workflow
     resource: https://github.com/masterevan27/lancer-art-generator/blob/cb96b225ba57a785e9d75e2a16ad8faf4fbd1463/workflows/api/Lancer_Scene_Workflow_v1.json
     title: Scene workflow
@@ -23,8 +26,8 @@ sources:
     resource: https://github.com/masterevan27/lancer-art-generator/blob/cb96b225ba57a785e9d75e2a16ad8faf4fbd1463/workflows/api/Util_Krea2_Inpaint_v1.json
     title: Krea2 inpaint workflow
 generated:
-  by: codex/unrecorded
-  at: 2026-09-12T14:41:00-04:00
+  by: claude-code/claude-opus-5
+  at: 2026-11-26T06:45:00-05:00
 stale_after: 2026-12-11T00:00:00Z
 ---
 # generate-art.py — batch art generation through ComfyUI
@@ -278,6 +281,52 @@ node ids still works. It also drops nodes nothing consumes — spare
 `EmptyLatentImage` nodes left over from editing, for instance — and refuses to
 run if a `%placeholder%` it cannot fill survives into the job.
 
+## Model names across servers
+
+The workflows in `workflows/api/` are authored against the Windows ComfyUI,
+which lists a model held in a subfolder with Windows separators — the expression
+workflow asks for `Qwen\Utility\Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors`.
+ComfyUI validates every model name against its own `/object_info` catalogue and
+rejects anything it does not list with HTTP 400 `value_not_in_list`, so the same
+workflow sent to a Linux server, which spells that file
+`Qwen/Utility/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors`, used
+to fail on every job.
+
+Before each job is sent, the shared ComfyUI client now matches every model name
+in the graph against that server's catalogue:
+
+1. A name the server already lists is sent unchanged.
+2. A name that differs only in path separators takes the server's spelling.
+3. A name whose file the server keeps in a different folder is matched on the
+   filename alone — a reorganised library may hold
+   `Krea2\Utility\detail_slider_krea2_loraholic.safetensors` as
+   `Video/detail_slider_krea2_loraholic.safetensors`.
+4. Anything resolved is reported once per run as
+   `model name resolved for this server: <workflow name> -> <server name>`.
+
+Only values ending in a model extension (`.safetensors`, `.ckpt`, `.pt`,
+`.pth`, `.bin`, `.gguf`, `.sft`, `.onnx`) are considered, so sampler and
+scheduler names, the `RMBG-2.0` model id and `LoadImage`'s
+`<name> [input]` references are passed through untouched.
+
+Two things are reported rather than guessed at, because neither is a naming
+problem:
+
+- **No file of that name on the server.** Renaming cannot install a model, so
+  the client refuses the job and names the node, the input and the file.
+- **More than one candidate filename.** Picking one would silently render with
+  the wrong model, so the message lists the candidates and asks the workflow to
+  name one.
+
+Both raise `ModelCatalogError`, which is deliberately distinct from
+`WorkflowError`: every job built from one template fails it identically, so a
+batch should stop instead of repeating the same rejection per item. A server
+that cannot answer `/object_info` at all leaves the graph exactly as authored.
+
+Schemas are fetched one node type at a time (`/object_info/<class_type>`) and
+cached per run. The whole `/object_info` document is several megabytes and
+reading it has been seen to reset the connection.
+
 ## Resuming
 
 Every finished entry is appended to `.generated-manifest.json` (gitignored) with
@@ -305,6 +354,7 @@ anything failed.
 | `No ComfyUI found on 127.0.0.1:8000-8015` | Server isn't up, or it's on another host — start the stack, or pass `--server`. |
 | `looks like a UI-format workflow` | Point at the copy in `workflows/api/`, or re-export. |
 | `value_not_in_list … sampler_name` | An override naming something this install doesn't have. |
+| `cannot supply every model this workflow names` | The server has no file of that name, or more than one candidate. See [Model names across servers](#model-names-across-servers); separators alone are not the cause. |
 | `no SaveImage or PreviewImage node` | A post workflow with no output node; add one and re-export. |
 | `left the queue without finishing` | ComfyUI restarted, or the job was cancelled from the web UI. The entry is marked failed and the run moves on. |
 | `--set: node N is not in this workflow` | Run `--inspect` for the node ids this workflow actually has. |
